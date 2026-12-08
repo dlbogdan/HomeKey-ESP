@@ -13,3 +13,5 @@ gha-creds-*.json
 docs/public
 .direnv/
 build-*/
+.DS_Store
+**/.DS_Store
