@@ -3,22 +3,20 @@ title: "Setup"
 weight: 2
 ---
 
-# Bringing Your HomeKey-ESP32 to Life
+# HomeKey-ESP setup
 
-Welcome to the exciting part! This guide will walk you through the process of getting your HomeKey-ESP32 device up and running. We'll cover everything from downloading the firmware to flashing it onto your ESP32 and getting it connected to your network.
+Set up the magnetic-latch firmware on your ESP32.
 
 ## 1. Download the Firmware
 
-First things first, let's get the brains of your HomeKey-ESP32 onto your computer. We provide pre-compiled firmware binaries, so you don't need to worry about compiling anything yourself!
+Use [HomeKey-ESP release assets](https://github.com/dlbogdan/HomeKey-ESP/releases)
+for your target, if available. Otherwise, [build from source and flash with
+`idf.py`](https://github.com/dlbogdan/HomeKey-ESP#building-from-source). Upstream
+HomeKey-ESP32 and EQ3 binaries are different firmware.
 
-1. **Visit the GitHub Releases Page:** Head over to the official HomeKey-ESP32 GitHub releases page: {{< badge content="Releases" link="https://github.com/rednblkx/HomeKey-ESP32/releases/latest" icon="github" >}}
-2. **Download the Latest Release:** Look for the "Latest release" tag. Under the "Assets" section, you'll find several firmware files:
-
-    * **`*.firmware.factory.bin`**: This is the file used to flash a new device for the first time. It contains the bootloader, application, and LittleFS filesystem all merged into one, ready to be flashed at address `0x0`.
-    * **`*.firmware.ota.bin`**: This file contains only the application firmware and is primarily used for Over-The-Air (OTA) updates.
-    * **`littlefs.bin`**: This file contains the web interface files and is also used for OTA updates of the filesystem.
-
-    More details on OTA updates can be found in the [Updates Guide](../updates).
+* **`*.firmware.factory.bin`** is a merged image for first flash at `0x0`.
+* **`*.firmware.ota.bin`** and **`littlefs.bin`** are the application and web
+  filesystem images for [OTA updates](../updates).
 
 ## 2. Connect Your Hardware
 
@@ -125,7 +123,7 @@ You can flash the firmware using command-line `esptool.py` or browser-based `esp
 
 ## 4. Wi-Fi Configuration & Initial Setup
 
-After flashing, your HomeKey-ESP32 is ready for initial configuration.
+After flashing, your HomeKey-ESP device is ready for initial configuration.
 
 1. **Connect to Wi-Fi Access Point:** On first boot (or when no Wi-Fi credentials are saved), the device hosts an access point:
     * **SSID:** `HK_{XXXXXX}`

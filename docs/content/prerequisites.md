@@ -3,9 +3,9 @@ title: "Prerequisites"
 weight: 1
 ---
 
-# Gearing Up for HomeKey-ESP32
+# HomeKey-ESP prerequisites
 
-Before you embark on your HomeKey-ESP32 journey, let's make sure you have the necessary tools and hardware. Think of this as gathering your essentials before a grand adventure! Having these prerequisites in place will ensure a smooth and hassle-free experience.
+Hardware and tools for the HomeKey-ESP magnetic-latch firmware.
 
 ## 1. Essential Software
 
@@ -50,14 +50,13 @@ The required hardware can be obtained either by sourcing all the parts yourself 
 
 #### 2.1.1. ESP32 Development Board
 
-*   **What it is:** The brain of your HomeKey-ESP32 device! A microcontroller board with Wi-Fi and Bluetooth capabilities.
-*   **Why you need it:** This is where our HomeKey magic lives.
-*   **Recommendation:** Look for a board with an ESP32-C6, however, other ESP32 development boards should also work fine, precompiled firmware is being released for ESP32, ESP32-S3, ESP32-C3, or ESP32-C6.
+Use the ESP32 target and flash layout appropriate to your latch board. The
+[setup guide](../setup) explains where to get HomeKey-ESP firmware for it.
 
 ##### ESP32 Buyer's Guide
 
 > [!NOTE]
-> For the best performance, search for one of the newer variants e.g. ESP32-C6 or ESP32-S3.
+> Board specifications below are general ESP32 reference information.
 
 Generally, any board should be fine. However, some may have non-genuine modules or just cheap flash chips with low endurance. There is no real way of telling which is the better clone. Genuine modules typically have "ESPRESSIF" etched on the metal casing.
 

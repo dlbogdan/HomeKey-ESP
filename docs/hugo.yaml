@@ -1,6 +1,6 @@
-baseURL: https://rednblkx.github.io/HomeKey-ESP32
+baseURL: "/"
 languageCode: en-us
-title: HomeKey-ESP32 Wiki
+title: HomeKey-ESP
 enableRobotsTXT: true
 enableGitInfo: true
 
@@ -12,12 +12,12 @@ menu:
   main:
     - identifier: github
       name: GitHub
-      url: "https://github.com/rednblkx/HomeKey-ESP32"
+      url: "https://github.com/dlbogdan/HomeKey-ESP"
       weight: 1
       params:
         icon: github
     - identifier: discord
-      name: Discord
+      name: Upstream Discord
       url: "https://discord.com/invite/VWpZ5YyUcm"
       weight: 2
       params:
@@ -43,7 +43,7 @@ params:
     width: 'full'
   banner:
     versionWarning: "⚠️ This wiki is versioned — you are currently viewing the docs for the bleeding edge (main), not the latest release."
-  description: "Documentation for HomeKey-ESP32"
+  description: "Documentation for the HomeKey-ESP magnetic-latch firmware"
   page:
     width: 'full'
   displayUpdatedDate: true
@@ -55,5 +55,5 @@ params:
     displayToggle: true
   editURL:
     enable: true
-    base: "https://github.com/rednblkx/HomeKey-ESP32/edit/main/docs/content"
+    base: "https://github.com/dlbogdan/HomeKey-ESP/edit/main/docs/content"
 

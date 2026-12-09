@@ -1,4 +1,4 @@
-module github.com/rednblkx/HomeKey-ESP32
+module github.com/dlbogdan/HomeKey-ESP/docs
 
 go 1.24.6
 

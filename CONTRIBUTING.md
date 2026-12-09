@@ -1,6 +1,6 @@
-# Contributing to HomeKey-ESP32
+# Contributing to HomeKey-ESP
 
-Thank you for your interest in contributing to HomeKey-ESP32! We welcome contributions from the community and are pleased to have you join us.
+Development for the magnetic-latch firmware takes place in `dlbogdan/HomeKey-ESP`.
 
 > [!NOTE]
 >
@@ -23,22 +23,20 @@ Thank you for your interest in contributing to HomeKey-ESP32! We welcome contrib
 
 ### Getting Started
 
-1. **Fork the repository** on GitHub
-2. **Clone your fork** locally:
+Clone the project locally:
    ```bash
-   git clone --recursive https://github.com/your-username/HomeKey-ESP32.git
-   cd HomeKey-ESP32
+   git clone --recurse-submodules https://github.com/dlbogdan/HomeKey-ESP.git
+   cd HomeKey-ESP
    ```
 
 ### Development Setup
 
-1. **Install ESP-IDF** (see the [ESP-IDF Installation Guide](https://docs.espressif.com/projects/esp-idf/en/stable/esp32/get-started/index.html#what-you-need) for details):
+1. **Install ESP-IDF 5.5.5** (see the [ESP-IDF Installation Guide](https://docs.espressif.com/projects/esp-idf/en/stable/esp32/get-started/index.html#what-you-need) for details):
 
 2. **Install web development dependencies**:
    ```bash
    cd data
-   ## You need Bun instead, feel free to use npm or yarn instead if you prefer
-   bun install
+   bun install --frozen-lockfile
    ```
 
 3. **Update submodules**:
@@ -57,7 +55,7 @@ Thank you for your interest in contributing to HomeKey-ESP32! We welcome contrib
 
 3. **Test your changes**:
    - For ESP32 firmware: `idf.py build && idf.py flash monitor`
-   - For web interface: `cd data && npm run dev`
+   - For web interface: `cd data && bun run dev`
    - `scripts/build.sh` wraps `idf.py` and selects the ESP-IDF version the release
      workflow pins, so a local build uses the same toolchain CI does; extra arguments
      pass straight through (`scripts/build.sh flash -p /dev/ttyUSB0`).
@@ -219,7 +217,7 @@ Test on different ESP32 variants:
 - **Discord**: [Join our server](https://discord.com/invite/VWpZ5YyUcm)
 - **GitHub Discussions**: For general questions and ideas
 - **GitHub Issues**: For bug reports and feature requests
-- **Documentation**: [Read the docs](https://rednblkx.github.io/HomeKey-ESP32/)
+- **Documentation**: [Read the docs](docs/content/_index.md)
 
 ## Recognition
 
@@ -239,4 +237,4 @@ You retain copyright to your contributions. We ask that you license them under t
 
 ---
 
-Thank you for contributing to HomeKey-ESP32! Your efforts help make smart home technology more accessible to everyone.
+Thank you for contributing to HomeKey-ESP.
