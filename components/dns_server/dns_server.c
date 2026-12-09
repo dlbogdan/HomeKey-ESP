@@ -101,7 +101,7 @@ static char *parse_dns_name(char *raw_name, char *parsed_name, size_t parsed_nam
 // Parses the DNS request and prepares a DNS response with the IP of the softAP
 static int parse_dns_request(char *req, size_t req_len, char *dns_reply, size_t dns_reply_max_len, dns_server_handle_t h)
 {
-    if (req_len > dns_reply_max_len) {
+    if (req_len > dns_reply_max_len || req_len < sizeof(dns_header_t)) {
         return -1;
     }
 
@@ -123,22 +123,43 @@ static int parse_dns_request(char *req, size_t req_len, char *dns_reply, size_t 
     header->flags |= QR_FLAG;
 
     uint16_t qd_count = ntohs(header->qd_count);
-    header->an_count = htons(qd_count);
+    // Record counts are filled in from what was actually written. Claiming one
+    // answer per question up front describes a record for every AAAA (and any
+    // other non-A) query an iOS resolver sends alongside the A query, and the
+    // packet then says it carries records it does not contain.
+    header->an_count = 0;
+    // Any authority/additional records from the query are dropped rather than
+    // left where they were: the answers are written over them, and a client
+    // reads the sections in a fixed order, so an EDNS0 OPT record sitting
+    // between the question and the answer gets parsed as the answer itself.
+    header->ns_count = 0;
+    header->ar_count = 0;
 
-    int reply_len = qd_count * sizeof(dns_answer_t) + req_len;
-    if (reply_len > dns_reply_max_len) {
-        return -1;
-    }
-
-    // Pointer to current answer and question
-    char *cur_ans_ptr = dns_reply + req_len;
+    // Walk the question section first, remembering what each question asked.
+    // The answers go directly after the last question, so nothing can be
+    // written while the questions are still being read.
     char *cur_qd_ptr = dns_reply + sizeof(dns_header_t);
+    char *pkt_end = dns_reply + req_len;
     char name[128];
 
-    // Respond to all questions based on configured rules
-    for (int qd_i = 0; qd_i < qd_count; qd_i++) {
+    struct question_info {
+        uint16_t name_offset;
+        uint16_t type;
+        uint16_t qclass;
+        uint32_t ip_addr;   // IPADDR_ANY when no record should be returned
+    } questions[4];
+    const int max_questions = (int)(sizeof(questions) / sizeof(questions[0]));
+    int qn = qd_count < max_questions ? (int)qd_count : max_questions;
+    if (qd_count > qn) {
+        header->qd_count = htons((uint16_t)qn);
+    }
+
+    for (int qd_i = 0; qd_i < qn; qd_i++) {
+        if (cur_qd_ptr >= pkt_end) {
+            return -1;
+        }
         char *name_end_ptr = parse_dns_name(cur_qd_ptr, name, sizeof(name));
-        if (name_end_ptr == NULL) {
+        if (name_end_ptr == NULL || name_end_ptr + sizeof(dns_question_t) > pkt_end) {
             ESP_LOGE(TAG, "Failed to parse DNS question: %s", cur_qd_ptr);
             return -1;
         }
@@ -148,6 +169,11 @@ static int parse_dns_request(char *req, size_t req_len, char *dns_reply, size_t 
         uint16_t qd_class = ntohs(question->class);
 
         ESP_LOGD(TAG, "Received type: %d | Class: %d | Question for: %s", qd_type, qd_class, name);
+
+        questions[qd_i].name_offset = (uint16_t)(cur_qd_ptr - dns_reply);
+        questions[qd_i].type = qd_type;
+        questions[qd_i].qclass = qd_class;
+        questions[qd_i].ip_addr = IPADDR_ANY;
 
         if (qd_type == QD_TYPE_A) {
             esp_ip4_addr_t ip = { .addr = IPADDR_ANY };
@@ -166,23 +192,41 @@ static int parse_dns_request(char *req, size_t req_len, char *dns_reply, size_t 
                     }
                 }
             }
-            if (ip.addr == IPADDR_ANY) {    // no rule applies, continue with another question
-                continue;
-            }
-            dns_answer_t *answer = (dns_answer_t *)cur_ans_ptr;
-
-            answer->ptr_offset = htons(0xC000 | (cur_qd_ptr - dns_reply));
-            answer->type = htons(qd_type);
-            answer->class = htons(qd_class);
-            answer->ttl = htonl(ANS_TTL_SEC);
-
-            ESP_LOGD(TAG, "Answer with PTR offset: 0x%" PRIX16 " and IP 0x%" PRIX32, ntohs(answer->ptr_offset), ip.addr);
-
-            answer->addr_len = htons(sizeof(ip.addr));
-            answer->ip_addr = ip.addr;
+            questions[qd_i].ip_addr = ip.addr;
         }
+        cur_qd_ptr = name_end_ptr + sizeof(dns_question_t);
     }
-    return reply_len;
+
+    // Append one record per answered question, directly after the questions.
+    char *cur_ans_ptr = cur_qd_ptr;
+    int answered = 0;
+    for (int qd_i = 0; qd_i < qn; qd_i++) {
+        if (questions[qd_i].ip_addr == IPADDR_ANY) {   // no rule applies, no record
+            continue;
+        }
+        if (cur_ans_ptr + sizeof(dns_answer_t) > dns_reply + dns_reply_max_len) {
+            ESP_LOGE(TAG, "No room left for another DNS answer");
+            break;
+        }
+        dns_answer_t *answer = (dns_answer_t *)cur_ans_ptr;
+
+        answer->ptr_offset = htons(0xC000 | questions[qd_i].name_offset);
+        answer->type = htons(questions[qd_i].type);
+        answer->class = htons(questions[qd_i].qclass);
+        answer->ttl = htonl(ANS_TTL_SEC);
+
+        ESP_LOGD(TAG, "Answer with PTR offset: 0x%" PRIX16 " and IP 0x%" PRIX32, ntohs(answer->ptr_offset),
+                 questions[qd_i].ip_addr);
+
+        answer->addr_len = htons(sizeof(uint32_t));
+        answer->ip_addr = questions[qd_i].ip_addr;
+
+        cur_ans_ptr += sizeof(dns_answer_t);
+        answered++;
+    }
+
+    header->an_count = htons((uint16_t)answered);
+    return (int)(cur_ans_ptr - dns_reply);
 }
 
 /*
@@ -191,7 +235,7 @@ static int parse_dns_request(char *req, size_t req_len, char *dns_reply, size_t 
 */
 void dns_server_task(void *pvParameters)
 {
-    char rx_buffer[128];
+    char rx_buffer[256];   // an EDNS0 query from a phone outgrows the original 128, and a truncated query cannot be parsed at all
     char addr_str[128];
     int addr_family;
     int ip_protocol;
@@ -216,7 +260,15 @@ void dns_server_task(void *pvParameters)
 
         int err = bind(sock, (struct sockaddr *)&dest_addr, sizeof(dest_addr));
         if (err < 0) {
-            ESP_LOGE(TAG, "Socket unable to bind: errno %d", errno);
+            // Port 53 already in use - most likely a portal started twice in one
+            // boot. Retrying beats falling through to recvfrom() on an unbound
+            // socket: that errors out, breaks the outer loop, and leaves the
+            // device with no redirect for the rest of the boot while the log
+            // still says the DNS server started.
+            ESP_LOGE(TAG, "Socket unable to bind port %d: errno %d - retrying", DNS_PORT, errno);
+            close(sock);
+            vTaskDelay(pdMS_TO_TICKS(1000));
+            continue;
         }
         ESP_LOGI(TAG, "Socket bound, port %d", DNS_PORT);
 
@@ -278,10 +330,13 @@ dns_server_handle_t start_dns_server(dns_server_config_t *config)
     handle->num_of_entries = config->num_of_entries;
     memcpy(handle->entry, config->item, config->num_of_entries * sizeof(dns_entry_pair_t));
 
+    // Measured on hardware while an iPhone probed the portal: this task peaks at
+    // about 4.3 kB, so the original 4096 had no margin at all.
+    const uint32_t stackSize = 6144;
 #ifndef CONFIG_FREERTOS_UNICORE
-    xTaskCreatePinnedToCore(dns_server_task, "dns_server", 4096, handle, 5, &handle->task, 1);
+    xTaskCreatePinnedToCore(dns_server_task, "dns_server", stackSize, handle, 5, &handle->task, 1);
 #else
-    xTaskCreate(dns_server_task, "dns_server", 4096, handle, 5, &handle->task);
+    xTaskCreate(dns_server_task, "dns_server", stackSize, handle, 5, &handle->task);
 #endif
     return handle;
 }

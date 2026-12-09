@@ -25,6 +25,7 @@
 #include "esp_log.h"
 #include "esp_log_level.h"
 #include "esp_wifi.h"
+#include "esp_netif.h"
 #include "eth_structs.hpp"
 #include "eventStructs.hpp"
 #include "freertos/idf_additions.h"
@@ -317,16 +318,15 @@ void WebServerManager::begin() {
     m_server = nullptr;
     return;
   }
-m_wsStopping.store(false);
-m_wsExited.store(false);
-m_wsTaskHandle = nullptr;
-BaseType_t task;
+  m_wsStopping.store(false);
+  m_wsExited.store(false);
+  m_wsTaskHandle = nullptr;
+  BaseType_t task;
 #ifndef CONFIG_FREERTOS_UNICORE
-    task = xTaskCreatePinnedToCore(ws_send_task, "ws_send_task", 4096, this, 2,
-                      &m_wsTaskHandle, 1);
+  task = xTaskCreatePinnedToCore(ws_send_task, "ws_send_task", 4096, this, 2,
+                                 &m_wsTaskHandle, 1);
 #else
-    task = xTaskCreate(ws_send_task, "ws_send_task", 4096, this, 2,
-                      &m_wsTaskHandle);
+  task = xTaskCreate(ws_send_task, "ws_send_task", 4096, this, 2, &m_wsTaskHandle);
 #endif
   if (task != pdPASS) {
     ESP_LOGE(TAG, "Failed to create WebSocket task");
@@ -1435,8 +1435,21 @@ esp_err_t WebServerManager::handleStartConfigAP(httpd_req_t *req) {
 // ============================================================================
 
 esp_err_t WebServerManager::handleCaptivePortal(httpd_req_t *req) {
+  // This route only exists while the access point is up, so name the host instead
+  // of leaving a relative Location: browser redirect handling tolerates the
+  // relative form, the OS helpers that decide whether to put the portal in front
+  // of the user are pickier about it.
+  char location[64] = "/captive-portal";
+  esp_netif_t *ap = esp_netif_get_handle_from_ifkey("WIFI_AP_DEF");
+  esp_netif_ip_info_t apInfo{};
+  if (ap && esp_netif_get_ip_info(ap, &apInfo) == ESP_OK && apInfo.ip.addr != 0) {
+    char apIp[16];
+    esp_ip4addr_ntoa(&apInfo.ip, apIp, sizeof(apIp));
+    snprintf(location, sizeof(location), "http://%s/captive-portal", apIp);
+  }
+
   httpd_resp_set_status(req, "302 Found");
-  httpd_resp_set_hdr(req, "Location", "/captive-portal");
+  httpd_resp_set_hdr(req, "Location", location);
   httpd_resp_send(req, NULL, 0);
   return ESP_OK;
 }

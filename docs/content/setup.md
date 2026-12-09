@@ -131,6 +131,8 @@ After flashing, your HomeKey-ESP32 is ready for initial configuration.
     * **SSID:** `HK_{XXXXXX}`
     * **Password:** `HomeKey$123$` (this can be changed from the configuration page)
 2. **Access the Captive Portal:** If the operating system doesn't automatically open the captive portal, navigate to `http://192.168.4.1` in your web browser.
+    * The pop-up only appears when the phone's connectivity probe (`captive.apple.com` on iOS, `connectivitycheck.gstatic.com` on Android) reaches the device. A phone with mobile data active may keep using the cellular route and say nothing at all; switching mobile data off for a moment, or **Forget This Network** and rejoining, brings the pop-up back.
+    * Access point mode serves plain HTTP only. An `https://` address fails outright, so use the address above rather than any link that starts with `https://`.
 3. **Configure Options:**
     * **Wi-Fi & HomeKit:** Scan and select Wi-Fi network, enter password, set 8-digit HomeKit pairing code, select HomeKey pass color (Tan, Gold, Silver, Black), and configure AP Access Point Password (`accessPointPassword`).
     * **Hardware Tab:** Select NFC reader type (PN532, PN7161 or ST25R3916) and presets, assign custom NFC GPIO pins (including IRQ and VEN for PN7161), configure Ethernet settings, and see strapping pin restrictions on conflicting assignments. Override strapping pin restrictions if required by custom hardware (`overrideStrappingRestriction`).

@@ -26,6 +26,7 @@
 #include "loggable_espidf.hpp"
 #include "WebSocketLogSinker.h"
 #include "lwip/inet.h"
+#include "esp_netif.h"
 #include "nvs_flash.h"
 
 std::unique_ptr<LockManager> lockManager;
@@ -42,30 +43,96 @@ static dns_server_handle_t dns_server = NULL;
 bool pollHS = false;
 
 static void dhcp_set_captiveportal_url(void) {
+    esp_netif_t* netif = esp_netif_get_handle_from_ifkey("WIFI_AP_DEF");
+
     esp_netif_ip_info_t ip_info;
-    esp_netif_get_ip_info(esp_netif_get_handle_from_ifkey("WIFI_AP_DEF"), &ip_info);
+    esp_netif_get_ip_info(netif, &ip_info);
 
     char ip_addr[16];
-    inet_ntoa_r(ip_info.ip.addr, ip_addr, 16);
+    esp_ip4addr_ntoa(&ip_info.ip, ip_addr, sizeof(ip_addr));
     ESP_LOGI("Main", "Setting up captive portal on IP: %s", ip_addr);
 
-    char captiveportal_uri[32];
-    snprintf(captiveportal_uri, sizeof(captiveportal_uri), "http://%s", ip_addr);
+    // Read the DNS offer while the access point's own server is still running, so
+    // the log shows the state the portal is starting from.
+    uint8_t offeredBefore = 0;
+    esp_err_t getBefore = esp_netif_dhcps_option(netif, ESP_NETIF_OP_GET, ESP_NETIF_DOMAIN_NAME_SERVER, &offeredBefore, sizeof(offeredBefore));
+    if (getBefore == ESP_OK) {
+        ESP_LOGW("Main", "Access point was offering a DNS server: %d", offeredBefore);
+    } else {
+        ESP_LOGD("Main", "Could not read the access point DNS offer: %s", esp_err_to_name(getBefore));
+    }
 
-    esp_netif_t* netif = esp_netif_get_handle_from_ifkey("WIFI_AP_DEF");
+    // esp_netif keeps the pointer, not the string: the option dangles if the buffer
+    // dies here, and the lease then advertises whatever the stack held.
+    static char captiveportal_uri[32];
+    snprintf(captiveportal_uri, sizeof(captiveportal_uri), "http://%s", ip_addr);
 
     ESP_ERROR_CHECK_WITHOUT_ABORT(esp_netif_dhcps_stop(netif));
     ESP_ERROR_CHECK(esp_netif_dhcps_option(netif, ESP_NETIF_OP_SET, ESP_NETIF_CAPTIVEPORTAL_URI, captiveportal_uri, strlen(captiveportal_uri)));
+
+    // Option 114 only helps Android. iOS decides "this network is captive" from its
+    // own probe (captive.apple.com), and that probe only reaches the portal if the
+    // lease names us as the resolver - handed the WAN resolver instead, the probe
+    // answers "Success" and iOS reports a healthy network with no portal, leaving
+    // the user to type the access point address by hand. This option is a flag: the
+    // server hands out its own address when it is set.
+    uint8_t offerDns = 1;
+    esp_err_t dnsSet = esp_netif_dhcps_option(netif, ESP_NETIF_OP_SET, ESP_NETIF_DOMAIN_NAME_SERVER, &offerDns, sizeof(offerDns));
+    if (dnsSet != ESP_OK) {
+        ESP_LOGE("Main", "Could not make the access point offer itself as DNS server: %s", esp_err_to_name(dnsSet));
+    }
+
+    // That option only enables the DNS field in the lease. The address it carries
+    // comes from the interface's DNS info and defaults to nothing, so a client can
+    // be handed an empty resolver list and never ask us anything - the exact state
+    // in which iOS cannot notice a portal.
+    esp_netif_dns_info_t apAsDns{};
+    apAsDns.ip.type = ESP_IPADDR_TYPE_V4;
+    apAsDns.ip.u_addr.ip4 = ip_info.ip;
+    esp_err_t dnsAddr = esp_netif_set_dns_info(netif, ESP_NETIF_DNS_MAIN, &apAsDns);
+    if (dnsAddr != ESP_OK) {
+        ESP_LOGE("Main", "Could not set the access point's own address as the DNS it hands out: %s", esp_err_to_name(dnsAddr));
+    }
+
     ESP_ERROR_CHECK_WITHOUT_ABORT(esp_netif_dhcps_start(netif));
+
+    esp_netif_dns_info_t readBackDns{};
+    esp_err_t dnsRead = esp_netif_get_dns_info(netif, ESP_NETIF_DNS_MAIN, &readBackDns);
+    if (dnsRead == ESP_OK) {
+        char handedOut[16];
+        esp_ip4addr_ntoa(&readBackDns.ip.u_addr.ip4, handedOut, sizeof(handedOut));
+        ESP_LOGW("Main", "DNS address handed out by the access point: %s", handedOut);
+    } else {
+        ESP_LOGW("Main", "Could not read back the DNS address the access point hands out: %s", esp_err_to_name(dnsRead));
+    }
+
+    uint8_t offeredAfter = 0;
+    esp_err_t getAfter = esp_netif_dhcps_option(netif, ESP_NETIF_OP_GET, ESP_NETIF_DOMAIN_NAME_SERVER, &offeredAfter, sizeof(offeredAfter));
+    if (getAfter == ESP_OK) {
+        ESP_LOGW("Main", "Access point now offers itself (%s) as the DNS server: %d", ip_addr, offeredAfter);
+    } else {
+        ESP_LOGD("Main", "Could not read back the access point DNS offer: %s", esp_err_to_name(getAfter));
+    }
 }
 
 static void start_captive_portal(void)
 {
     dhcp_set_captiveportal_url();
 
-    dns_server_config_t dns_config = DNS_SERVER_CONFIG_SINGLE("*", "WIFI_AP_DEF");
-    dns_server = start_dns_server(&dns_config);
-    ESP_LOGI("Main", "DNS server started for captive portal");
+    // The responder is never stopped (stop_dns_server() is not called anywhere),
+    // so a second portal in the same boot would spawn a task that can never bind
+    // port 53 and would silently do nothing.
+    if (dns_server == NULL) {
+        dns_server_config_t dns_config = DNS_SERVER_CONFIG_SINGLE("*", "WIFI_AP_DEF");
+        dns_server = start_dns_server(&dns_config);
+        if (dns_server == NULL) {
+            ESP_LOGE("Main", "Captive-portal DNS responder failed to start - clients will not be redirected to the portal");
+        } else {
+            ESP_LOGI("Main", "DNS server started for captive portal");
+        }
+    } else {
+        ESP_LOGI("Main", "Captive-portal DNS responder already running");
+    }
 }
 
 // ============================================================================
