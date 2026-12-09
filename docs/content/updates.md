@@ -85,6 +85,31 @@ If everything went smoothly, you should see the "Current Version" and "Running P
         ```
 5.  **Reboot:** The device will automatically reboot after the OTA process is complete.
 
+### 1.3. `curl` Updates
+
+If neither the WebUI nor `espota` is convenient, the device accepts firmware and
+filesystem images directly over HTTP. No client-side tooling beyond `curl` is required.
+
+1.  **Flash Firmware:**
+    ```bash
+    curl -H 'Expect:' -X POST --data-binary @esp32.firmware.ota.bin http://<address_of_device>/ota/firmware
+    ```
+    *   The `-H 'Expect:'` is required. `curl` adds an `Expect: 100-continue` header to
+        request bodies over 1 kB; the device never answers it and the transfer fails with
+        `Received HTTP/0.9 when not allowed` without the update ever starting.
+    *   The firmware goes to the inactive app slot and is only booted once its checksum
+        validates, so an interrupted transfer leaves the running firmware untouched.
+2.  **Flash LittleFS:**
+    ```bash
+    curl -H 'Expect:' -X POST --data-binary @littlefs.bin http://<address_of_device>/ota/littlefs
+    ```
+
+> [!WARNING]
+> The filesystem upload erases the whole LittleFS partition **before** writing the new
+> image, and there is no rollback for it. An interrupted transfer leaves the device
+> running but with no web interface and no captive portal page, recoverable only over
+> USB. Upload the firmware alone unless the web interface actually needs changing.
+
 ## 2. Manual Update via USB (`esptool.py`)
 
 If OTA updates aren't working, or if you prefer a wired connection, you can always update your device via USB using `esptool.py`. This method is similar to the initial flashing process.

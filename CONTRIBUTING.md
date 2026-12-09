@@ -58,6 +58,12 @@ Thank you for your interest in contributing to HomeKey-ESP32! We welcome contrib
 3. **Test your changes**:
    - For ESP32 firmware: `idf.py build && idf.py flash monitor`
    - For web interface: `cd data && npm run dev`
+   - `scripts/build.sh` wraps `idf.py` and selects the ESP-IDF version the release
+     workflow pins, so a local build uses the same toolchain CI does; extra arguments
+     pass straight through (`scripts/build.sh flash -p /dev/ttyUSB0`).
+   - `scripts/ota_upload.sh <address> firmware|filesystem|both` pushes the built images
+     over the device's own API and verifies the version afterwards; `-n` checks
+     everything without uploading.
 
 4. **Commit your changes**:
    ```bash
