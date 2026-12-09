@@ -1,9 +1,14 @@
 #include <cstdint>
+#include <atomic>
 #include <memory>
+#include <vector>
 #include "ConsoleLogSinker.h"
 #include "HomeSpan.h"
 #include "config.hpp"
 #include <esp_event.h>
+#include <esp_system.h>
+#include "esp_timer.h"
+#include "nvs.h"
 #include "dns_server.h"
 #include "HomeKitLock.hpp"
 #include "LockManager.hpp"
@@ -63,6 +68,216 @@ static void start_captive_portal(void)
     ESP_LOGI("Main", "DNS server started for captive portal");
 }
 
+// ============================================================================
+// WiFi-loss recovery
+//
+// The board is normally mounted in a sealed enclosure on battery/solar/grid
+// power, so it neither loses power nor can be reached to be reset. Losing the
+// network must therefore not need a visit: the device starts its own captive
+// portal when the uplink stays down, and hands that portal back when nobody is
+// using it, so the stored credentials get retried on their own.
+// ============================================================================
+
+static std::atomic<bool> s_staUp{false};
+static std::atomic<uint32_t> s_staDownSince{0}; // outage start stamp; 0 while the link is up
+static std::atomic<bool> s_portalUp{false};
+// HomeSpan hands us its AP-started callback from whichever context suits it: its
+// own poll task, the 4 kB task the /start_config_ap route spawns, or setup() while
+// begin() is still running. That work tears down the web server and brings up an
+// AP, so it runs on the caller's stack - and hs_cmd's 4 kB overflowed. Ask loop()
+// to do it instead, on a stack we control.
+static std::atomic<bool> s_portalRequested{false};
+static uint32_t s_portalUpSince{0};
+static bool s_missingCredsLogged{false};
+
+static inline uint32_t now_ms() {
+  return static_cast<uint32_t>(esp_timer_get_time() / 1000);
+}
+
+/**
+ * @brief Reports whether HomeSpan has credentials on record to dial.
+ *
+ * HomeSpan keeps them in the "WIFIDATA" blob of the "WIFI" NVS namespace
+ * (see components/HomeSpan/upstream/src/HomeSpan.cpp); the SSID is the first
+ * member of that blob. With no SSID a reboot has nothing to retry, so the
+ * portal must be kept open instead of cycled forever.
+ */
+static bool stored_credentials_present() {
+  nvs_handle_t handle;
+  if (nvs_open("WIFI", NVS_READONLY, &handle) != ESP_OK)
+    return false;
+  size_t len = 0;
+  bool present = false;
+  if (nvs_get_blob(handle, "WIFIDATA", nullptr, &len) == ESP_OK && len > 0) {
+    std::vector<uint8_t> blob(len);
+    if (nvs_get_blob(handle, "WIFIDATA", blob.data(), &len) == ESP_OK)
+      present = blob[0] != 0;
+  }
+  nvs_close(handle);
+  return present;
+}
+
+/**
+ * @brief Whether the portal watchdog has rebooted this board since the link last came up.
+ *
+ * A one-shot marker, not a counter: set on the first watchdog reboot of an outage
+ * and cleared once the uplink returns, so a board left offline for a week touches
+ * NVS once rather than every cycle. It exists because esp_restart() is impossible
+ * to tell apart at boot from the software restart a web-UI reboot or an OTA asked
+ * for, and this is the only record of it that outlives the power being cut.
+ */
+static bool portal_watchdog_flagged() {
+  nvs_handle_t handle;
+  uint8_t flagged = 0;
+  if (nvs_open("SAVED_DATA", NVS_READONLY, &handle) == ESP_OK) {
+    nvs_get_u8(handle, "APREBOOT", &flagged);
+    nvs_close(handle);
+  }
+  return flagged != 0;
+}
+
+static void portal_watchdog_flag_set() {
+  if (portal_watchdog_flagged())
+    return;
+  nvs_handle_t handle;
+  if (nvs_open("SAVED_DATA", NVS_READWRITE, &handle) == ESP_OK) {
+    nvs_set_u8(handle, "APREBOOT", 1);
+    nvs_commit(handle);
+    nvs_close(handle);
+  }
+}
+
+static void portal_watchdog_flag_clear() {
+  nvs_handle_t handle;
+  if (nvs_open("SAVED_DATA", NVS_READWRITE, &handle) == ESP_OK) {
+    nvs_erase_key(handle, "APREBOOT");
+    nvs_commit(handle);
+    nvs_close(handle);
+  }
+}
+
+/**
+ * @brief Bring up the access point, captive portal and web UI for onboarding.
+ *
+ * Replaces the previous "park here forever" behaviour: this returns, and the
+ * watchdog ticks in loop() decide when to leave. Parking here would block
+ * whichever context entered the portal - HomeSpan's poll task (which would hold
+ * its poll mutex forever), the HTTPD worker, or the system event loop - and none
+ * of those recover without a reset.
+ */
+static void start_access_point_portal() {
+  if (s_portalUp)  // already in the portal; a second entry would tear it down mid-use
+    return;
+  // Announce the portal before tearing anything down: HomeSpan stops the station
+  // itself on the way in, and that drop must not read as an uplink failure.
+  s_portalUp = true;
+  s_portalUpSince = now_ms();
+  pollHS = false;
+  mqttManager->end();
+  webServerManager.end();
+  WiFi.mode(WIFI_AP_STA);
+  uint8_t mac[6];
+  esp_read_mac(mac, ESP_MAC_BT);
+  const std::string macStr = fmt::format("HK_{:02X}{:02X}{:02X}{:02X}", mac[2], mac[3], mac[4], mac[5]);
+  auto misc = configManager.getConfig<espConfig::misc_config_t>();
+  WiFi.softAP(macStr.c_str(), misc.accessPointPassword.c_str(), 11, false, 2, false, WIFI_AUTH_WPA2_WPA3_PSK, WIFI_CIPHER_TYPE_AES_CMAC128);
+  start_captive_portal();
+  webServerManager.begin();
+  s_portalUpSince = now_ms();  // idle window counts from when the portal is reachable
+  if (misc.apPortalTimeoutSeconds == 0 || !stored_credentials_present())
+    ESP_LOGW("Main", "Captive portal started as %s; it stays open until the device is reset.",
+             macStr.c_str());
+  else
+    ESP_LOGW("Main", "Captive portal started as %s; rebooting back to credential retries after %u s idle.",
+             macStr.c_str(), static_cast<unsigned>(misc.apPortalTimeoutSeconds));
+}
+
+/**
+ * @brief Leave the portal again by rebooting, so stored credentials get retried.
+ *
+ * Rebooting rather than resuming in place: HomeSpan exposes no way to rejoin its
+ * connection state machine once the portal has been entered, and a reset also
+ * re-reads NVS cleanly. Guarded against pulling the rug on someone mid-onboarding
+ * (portal traffic, an in-flight save task) and on an actuating lock output, whose
+ * automatic revert would be lost with the timer.
+ */
+static void portal_watchdog_tick() {
+  if (!s_portalUp)
+    return;
+  const auto misc = configManager.getConfig<espConfig::misc_config_t>();
+  const uint32_t timeoutMs = static_cast<uint32_t>(misc.apPortalTimeoutSeconds) * 1000u;
+  if (timeoutMs == 0) // 0 disables the portal timeout
+    return;
+  if (webServerManager.saveInProgress())
+    return;
+  if (now_ms() - s_portalUpSince < timeoutMs)
+    return;
+
+  // A phone that only auto-joined for its captive-portal probe produces no
+  // traffic of its own, whereas someone actually working in the portal does.
+  // The doubled window covers someone sitting at the form typing a passphrase.
+  const bool associated = WiFi.softAPgetStationNum() > 0;
+  const uint32_t idleMs = webServerManager.requestIdleMs();
+  if (idleMs < (associated ? timeoutMs * 2 : timeoutMs))
+    return;
+
+  if (lockManager && lockManager->isActuating()) {
+    ESP_LOGW("Main", "Portal reboot deferred: lock output still active.");
+    return;
+  }
+
+  if (!stored_credentials_present()) {
+    if (!s_missingCredsLogged) {
+      ESP_LOGE("Main", "No stored WiFi credentials to retry - keeping the portal open instead of cycling.");
+      s_missingCredsLogged = true;
+    }
+    return;
+  }
+
+  ESP_LOGW("Main", "Portal up for %lu s with no web activity (idle %lu s) - rebooting to retry stored credentials.",
+           static_cast<unsigned long>((now_ms() - s_portalUpSince) / 1000u),
+           static_cast<unsigned long>(idleMs / 1000u));
+  portal_watchdog_flag_set();
+  esp_restart();
+}
+
+/**
+ * @brief Fall back to the captive portal when the uplink has been down too long.
+ *
+ * Gated on downtime rather than a count of disconnect events: a counter that is
+ * not reset on a successful connection eventually trips on unrelated blips.
+ * Ethernet installs are skipped, the uplink there not being WiFi.
+ */
+static void wifi_loss_watchdog_tick() {
+  const auto misc = configManager.getConfig<espConfig::misc_config_t>();
+  if (!misc.apOnWifiLossEnabled || misc.ethernetEnabled)
+    return;
+  const uint32_t graceMs = static_cast<uint32_t>(misc.apOnWifiLossGraceSeconds) * 1000u;
+  if (graceMs == 0) // 0 disables the access-point fallback
+    return;
+  const uint32_t downSince = s_staDownSince.load();
+  if (downSince == 0)
+    return;
+  if (now_ms() - downSince < graceMs)
+    return;
+  ESP_LOGW("Main", "Uplink down for %lu s - starting the captive portal.",
+           static_cast<unsigned long>(graceMs / 1000u));
+  start_access_point_portal();
+}
+
+/**
+ * @brief Clear the watchdog cycle counter once the uplink is back.
+ */
+static void link_up_housekeeping() {
+  static bool checked = false;
+  if (s_staUp.load() && !checked) {
+    checked = true;
+    // Only worth an NVS write when the marker is actually on record.
+    if (portal_watchdog_flagged())
+      portal_watchdog_flag_clear();
+  }
+}
+
 std::function<void(int)> lambda = [](int status) {
   if (status == 1) {
     char identifier[18];
@@ -70,20 +285,7 @@ std::function<void(int)> lambda = [](int status) {
     mqttManager->begin(std::string(identifier));
     webServerManager.begin(); 
   } else if (status == 0){
-    pollHS = false;
-    mqttManager->end();
-    webServerManager.end();
-    WiFi.mode(WIFI_AP_STA);
-    uint8_t mac[6];
-    esp_read_mac(mac, ESP_MAC_BT);
-    const std::string macStr = fmt::format("HK_{:02X}{:02X}{:02X}{:02X}", mac[2], mac[3], mac[4], mac[5]);
-    auto misc = configManager.getConfig<espConfig::misc_config_t>();
-    WiFi.softAP(macStr.c_str(), misc.accessPointPassword.c_str(), 11, false, 2, false, WIFI_AUTH_WPA2_WPA3_PSK, WIFI_CIPHER_TYPE_AES_CMAC128); 
-    start_captive_portal();
-    webServerManager.begin();
-    while(true){
-      vTaskDelay(pdMS_TO_TICKS(100));
-    }
+    s_portalRequested.store(true);
   }
 };
 using namespace loggable;
@@ -170,6 +372,12 @@ void setup() {
     } else {
       ESP_LOGI("Boot", "Reset reason: %s (%d)", name, (int)why);
     }
+    // Without this a portal-watchdog reboot is indistinguishable from any other
+    // software restart. The marker names it as the board giving up on the uplink
+    // and restarting itself, rather than someone else having rebooted it.
+    if (portal_watchdog_flagged()) {
+      ESP_LOGW("Boot", "The portal watchdog has rebooted this board since the link last came up.");
+    }
   }
 
   configManager.begin();
@@ -219,6 +427,30 @@ void setup() {
   homekitLock->begin();
   lockManager->begin();
   pollHS = true;
+
+  // Watchdog inputs. Only the transitions of the uplink are tracked: downtime is
+  // measured from the last address we were handed, never by counting disconnect
+  // events, because HomeSpan retries with its own backoff and each attempt drops
+  // the station. Reason codes are logged because they separate "router gone"
+  // from "the stored passphrase no longer matches".
+  WiFi.onEvent([](arduino_event_id_t event, arduino_event_info_t info) {
+    if (event == ARDUINO_EVENT_WIFI_STA_GOT_IP) {
+      s_staUp = true;
+      s_staDownSince = 0;
+    } else if (event == ARDUINO_EVENT_WIFI_STA_DISCONNECTED) {
+      if (s_staUp.exchange(false)) {
+        s_staDownSince = now_ms();
+        // HomeSpan tears the station down itself when it hands us the portal, so
+        // a drop after that point is our own doing and not worth reporting.
+        if (!s_portalUp)
+          ESP_LOGW("Main", "WiFi link dropped (reason %d).",
+                   static_cast<int>(info.wifi_sta_disconnected.reason));
+      }
+    }
+  });
+  // A board that never got an address this boot is already down as of now.
+  if (!miscConfig.ethernetEnabled && !WiFi.isConnected())
+    s_staDownSince = now_ms();
 }
 /**
  * @brief Run the main application loop: service HomeSpan events and yield to the RTOS.
@@ -228,7 +460,14 @@ void setup() {
  */
 
 void loop() {
-  if(pollHS)
+  if (s_portalRequested.exchange(false))
+    start_access_point_portal();
+  if(pollHS) {
     homeSpan.poll();
+    link_up_housekeeping();
+    wifi_loss_watchdog_tick();
+  } else {
+    portal_watchdog_tick();
+  }
   vTaskDelay(pdMS_TO_TICKS(50));
 }

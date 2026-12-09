@@ -155,6 +155,12 @@ graph TD
 - **OTA Updates**: Over-the-air firmware updates via web interface
 - **Configuration Management**: Easy setup without recompiling
 
+### **Unattended Recovery**
+- **Portal on Network Loss**: If the uplink stays down, the board broadcasts its own setup access point, so a re-locked router or a changed passphrase no longer means reaching the device
+- **Self-clearing Portal**: An untouched portal reboots the board after a configurable idle period so the stored credentials get retried; a client connected to the portal doubles that window
+- **No Pointless Rebooting**: With no stored credentials to retry, the portal is simply held open instead of cycling
+- **Configurable**: Enable flag, uplink grace period, and portal idle timeout live in the Misc settings page
+
 ### **Developer Friendly**
 - **Open Source**: MIT licensed, community-driven development
 - **Modular Architecture**: Clean separation of concerns

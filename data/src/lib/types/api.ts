@@ -207,6 +207,12 @@ export interface MiscConfig {
   keypadMaxCodeLength: number;
   /** Maximum number of stored access codes */
   keypadMaxCodes: number;
+  /** Broadcast the setup access point when the uplink stays down */
+  apOnWifiLossEnabled: boolean;
+  /** Seconds of continuous uplink downtime before the access point starts (0 disables) */
+  apOnWifiLossGraceSeconds: number;
+  /** Seconds the portal may idle with no onboarding activity before rebooting (0 disables) */
+  apPortalTimeoutSeconds: number;
 }
 
 /**

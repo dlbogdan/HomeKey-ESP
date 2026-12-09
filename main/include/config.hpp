@@ -209,6 +209,9 @@ namespace espConfig
     std::array<uint8_t, 7> ethSpiConfig = {ETH_SPI_CONF_SPI_FREQ_MHZ, ETH_SPI_CONF_PIN_CS, ETH_SPI_CONF_PIN_IRQ, ETH_SPI_CONF_PIN_RST, ETH_SPI_CONF_PIN_SCK, ETH_SPI_CONF_PIN_MISO, ETH_SPI_CONF_PIN_MOSI};
     bool overrideStrappingRestriction = false;
     std::string accessPointPassword = AP_PASSWORD;
+    bool apOnWifiLossEnabled = AP_ON_WIFI_LOSS_ENABLED;
+    uint16_t apOnWifiLossGraceSeconds = AP_ON_WIFI_LOSS_GRACE_S;
+    uint16_t apPortalTimeoutSeconds = AP_PORTAL_TIMEOUT_S;
     bool keypadEnabled = KEYPAD_ENABLED;
     uint8_t keypadLayout = KEYPAD_LAYOUT; // 0 = 5x3 with doorbell row, 1 = 4x4
     std::array<uint8_t, 5> keypadRowPins = KEYPAD_OUTPUT_GPIOS;

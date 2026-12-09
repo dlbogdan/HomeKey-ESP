@@ -317,6 +317,9 @@ void WebServerManager::begin() {
     m_server = nullptr;
     return;
   }
+m_wsStopping.store(false);
+m_wsExited.store(false);
+m_wsTaskHandle = nullptr;
 BaseType_t task;
 #ifndef CONFIG_FREERTOS_UNICORE
     task = xTaskCreatePinnedToCore(ws_send_task, "ws_send_task", 4096, this, 2,
@@ -361,6 +364,14 @@ void WebServerManager::end() {
 
   if(!m_isInitialized) return;
 
+  // Stop producing frames first: this callback broadcasts to every client, and
+  // it must not still be enqueueing once the queue below is deleted.
+  if (m_statusTimer) {
+    esp_timer_stop(m_statusTimer);
+    esp_timer_delete(m_statusTimer);
+    m_statusTimer = nullptr;
+  }
+
   if (m_server) {
     httpd_ssl_stop(m_server);
     ESP_LOGI(TAG, "HTTP Server stopped!");
@@ -368,17 +379,26 @@ void WebServerManager::end() {
   }
 
   if (m_wsTaskHandle) {
+    m_wsStopping.store(true);
     WsFrame *sentinel = new WsFrame{};
     sentinel->fd = -1;
-    if (xQueueSend(m_wsQueue, &sentinel, pdMS_TO_TICKS(100)) == pdTRUE) {
-      if (ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(1000)) == 0) {
-        ESP_LOGW(TAG, "ws_send_task did not exit in time; forcing deletion");
-        vTaskDelete(m_wsTaskHandle);
-      }
-    } else {
-      ESP_LOGW(TAG, "Failed to enqueue shutdown sentinel; forcing deletion");
-      vTaskDelete(m_wsTaskHandle);
+    if (xQueueSend(m_wsQueue, &sentinel, pdMS_TO_TICKS(100)) != pdTRUE) {
+      delete sentinel;
+      ESP_LOGW(TAG, "Failed to enqueue ws shutdown sentinel");
     }
+    // Wait for the task to report its own exit. It can be stuck in a socket
+    // write to a client that stopped reading, and if the 3 s run out we leave it
+    // alone: it exits by itself as soon as that write returns.
+    bool exited = false;
+    for (int waited = 0; waited < 3000; waited += 20) {
+      if (m_wsExited.load()) {
+        exited = true;
+        break;
+      }
+      vTaskDelay(pdMS_TO_TICKS(20));
+    }
+    if (!exited)
+      ESP_LOGE(TAG, "ws_send_task did not exit; leaving it running rather than force-deleting");
     m_wsTaskHandle = nullptr;
   }
 
@@ -389,12 +409,6 @@ void WebServerManager::end() {
     }
     vQueueDelete(m_wsQueue);
     m_wsQueue = nullptr;
-  }
-
-  if (m_statusTimer) {
-    esp_timer_stop(m_statusTimer);
-    esp_timer_delete(m_statusTimer);
-    m_statusTimer = nullptr;
   }
 
   ESP_LOGI(TAG, "WebServerManager ended");
@@ -588,7 +602,24 @@ void WebServerManager::setupCaptivePortalRoutes() {
 // ============================================================================
 
 WebServerManager *WebServerManager::getInstance(httpd_req_t *req) {
-  return static_cast<WebServerManager *>(req->user_ctx);
+  auto *instance = static_cast<WebServerManager *>(req->user_ctx);
+  // Every request handler reaches its instance through here, so this is the one
+  // place that can record "a human is using the web UI" without each handler
+  // having to remember to do it.
+  if (instance) {
+    instance->m_lastRequestMs.store(static_cast<uint32_t>(esp_timer_get_time() / 1000),
+                                    std::memory_order_relaxed);
+  }
+  return instance;
+}
+
+uint32_t WebServerManager::requestIdleMs() const {
+  return static_cast<uint32_t>(esp_timer_get_time() / 1000) -
+         m_lastRequestMs.load(std::memory_order_relaxed);
+}
+
+bool WebServerManager::saveInProgress() const {
+  return m_saveInFlight.load(std::memory_order_relaxed) > 0;
 }
 
 esp_err_t WebServerManager::sendAuthFailure(httpd_req_t *req) {
@@ -1528,6 +1559,9 @@ static constexpr int ETH_IP_WAIT_MS = 3000;
  */
 void WebServerManager::captivePortalEthSaveTask(void *pvParameters) {
   EthSaveParams *params = static_cast<EthSaveParams *>(pvParameters);
+  // params is deleted before the task exits; keep the manager pointer so the
+  // in-flight count is released on the way out.
+  WebServerManager *saveOwner = params->instance;
 
   if (params->hasSetupCode) {
     homeSpan.setPairingCode(params->setupCode.c_str(), false);
@@ -1589,11 +1623,15 @@ void WebServerManager::captivePortalEthSaveTask(void *pvParameters) {
   httpd_resp_send(params->req, response.c_str(), HTTPD_RESP_USE_STRLEN);
   httpd_req_async_handler_complete(params->req);
   delete params;
+  saveOwner->m_saveInFlight.fetch_sub(1, std::memory_order_relaxed);
   vTaskDelete(NULL);
 }
 
 void WebServerManager::captivePortalSaveTask(void *pvParameters) {
   WifiSaveParams *params = static_cast<WifiSaveParams *>(pvParameters);
+  // params is deleted on both outcome branches below; keep the manager pointer
+  // so the in-flight count is released on the way out regardless.
+  WebServerManager *saveOwner = params->instance;
 
   bool connected =
       connectWiFi(params->ssid.c_str(), params->password.c_str(), 15000);
@@ -1640,6 +1678,7 @@ void WebServerManager::captivePortalSaveTask(void *pvParameters) {
 
     delete params;
   }
+  saveOwner->m_saveInFlight.fetch_sub(1, std::memory_order_relaxed);
   vTaskDelete(NULL);
 }
 
@@ -1799,6 +1838,9 @@ BaseType_t task;
       return sendJsonError(req, "Failed to create save task");
     }
 
+    // The task blocks up to 15 s testing the new credentials; the portal
+    // watchdog reads this count and will not reboot underneath it.
+    instance->m_saveInFlight.fetch_add(1, std::memory_order_relaxed);
     return ESP_OK;
   }
 
@@ -1829,6 +1871,7 @@ BaseType_t task;
       return sendJsonError(req, "Failed to create save task");
     }
 
+    instance->m_saveInFlight.fetch_add(1, std::memory_order_relaxed);
     return ESP_OK;
   }
 
@@ -2099,6 +2142,10 @@ void WebServerManager::broadcastWs(const uint8_t *payload, size_t len,
 void WebServerManager::queue_ws_frame(int fd, const uint8_t *payload,
                                       size_t len, httpd_ws_type_t type,
                                       const std::shared_ptr<std::vector<uint8_t>>& shared) {
+  // end() deletes the queue while log dispatch may still be running.
+  if (!m_wsQueue)
+    return;
+
   WsFrame *frame = new WsFrame;
   if (!frame)
     return;
@@ -2129,24 +2176,30 @@ void WebServerManager::ws_send_task(void *arg) {
   WebServerManager *instance = static_cast<WebServerManager *>(arg);
   WsFrame *raw_frame = nullptr;
 
+  // Always self-deleting, and always announcing it: end() waits on that flag
+  // rather than deleting this task from the outside.
+  auto quit = [instance]() {
+    instance->m_wsExited.store(true);
+    vTaskDelete(NULL);
+  };
+
   while (true) {
     if (xQueueReceive(instance->m_wsQueue, &raw_frame, portMAX_DELAY) !=
         pdPASS) {
       continue;
     }
-    if (!raw_frame)
-      continue;
-
-    if (raw_frame->fd == -1) {
-      delete raw_frame;
-      xTaskNotifyGive(instance->m_wsTaskHandle);
-      vTaskDelete(NULL);
-      return;
-    }
 
     // Drain everything already queued before waiting again so a burst of
-    // frames costs one wake-up instead of one per frame.
-    do {
+    // frames costs one wake-up instead of one per frame. The shutdown sentinel
+    // is checked for every frame: the old loop condition consumed it and threw
+    // it away, so the task never exited and end() force-deleted it mid-send.
+    while (raw_frame) {
+      if (raw_frame->fd == -1) {
+        delete raw_frame;
+        quit();
+        return;
+      }
+
       WsFramePtr frame(raw_frame);
 
       int target_fd = -1;
@@ -2181,8 +2234,15 @@ void WebServerManager::ws_send_task(void *arg) {
           }
         }
       }
-    } while (xQueueReceive(instance->m_wsQueue, &raw_frame, 0) == pdPASS &&
-             raw_frame != nullptr && raw_frame->fd != -1);
+      if (instance->m_wsStopping.load(std::memory_order_relaxed)) {
+        ESP_LOGI(TAG, "ws_send_task shutting down on request");
+        quit();
+        return;
+      }
+      raw_frame = nullptr;
+      if (xQueueReceive(instance->m_wsQueue, &raw_frame, 0) != pdPASS)
+        break;
+    }
   }
 }
 

@@ -95,7 +95,7 @@ const ConfigManager::ConfigField ConfigManager::kConfigFields[ConfigManager::kFi
   F("https", https_certs_t, serverCert, Str),
   F("https", https_certs_t, privateKey, Str),
   F("https", https_certs_t, caCert, Str),
-  // --- misc (39) ---
+  // --- misc (42) ---
   F("misc", misc_config_t, deviceName, Str),
   F("misc", misc_config_t, otaPasswd, Str),
   F("misc", misc_config_t, hk_key_color, U8),
@@ -125,6 +125,9 @@ const ConfigManager::ConfigField ConfigManager::kConfigFields[ConfigManager::kFi
   F("misc", misc_config_t, ethSpiConfig, Arr7),
   F("misc", misc_config_t, overrideStrappingRestriction, Bool),
   F("misc", misc_config_t, accessPointPassword, Str),
+  F("misc", misc_config_t, apOnWifiLossEnabled, Bool),
+  F("misc", misc_config_t, apOnWifiLossGraceSeconds, U16),
+  F("misc", misc_config_t, apPortalTimeoutSeconds, U16),
   F("misc", misc_config_t, keypadEnabled, Bool),
   F("misc", misc_config_t, keypadLayout, U8),
   F("misc", misc_config_t, keypadRowPins, Arr5),

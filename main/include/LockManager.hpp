@@ -65,6 +65,15 @@ public:
     int getCurrentState() const;
     int getTargetState() const;
 
+    /**
+     * @brief Reports whether a lock output transition is still in progress.
+     *
+     * True while the momentary-state timer is armed, i.e. while an unlock is
+     * pending its automatic revert. Callers that intend to reboot must not do
+     * so in this window: the revert would be lost with the timer.
+     */
+    bool isActuating() const;
+
     // --- Command Methods ---
 
     /**

@@ -71,6 +71,22 @@
 #define BTR_PROX_BAT_LOW_THRESHOLD 10 // Battery low status threshold percentage
 
 #define AP_PASSWORD "HomeKey$123$"
+// WiFi-loss recovery. The board is normally mounted in a sealed enclosure, so
+// both falling into the captive-portal state and climbing back out of it have to
+// happen without anyone reaching the hardware.
+#define AP_ON_WIFI_LOSS_ENABLED true // Start the AP portal when the STA link stays down
+// Downtime may run this long before the access point appears. It doubles as the
+// budget for HomeSpan's own reconnection retries (about five attempts at its
+// 8s/30s backoff), so a router reboot that clears quickly never puts the lock into
+// portal mode, where HomeKit is offline.
+#define AP_ON_WIFI_LOSS_GRACE_S 120
+// How long the portal may sit with no HTTP activity before the board reboots and
+// retries the stored credentials. This is an idle timer, not a deadline: it re-arms
+// on every request, and it doubles while a client is associated with the access
+// point - so 120 leaves four quiet minutes to type a changed passphrase into the
+// form. It is also how long HomeKit stays down while the portal is up, so keeping
+// it to a few minutes is deliberate.
+#define AP_PORTAL_TIMEOUT_S 120
 
 // Ethernet Settings
 #define ETH_ENABLED false // Enable or disable Ethernet connectivity

@@ -82,6 +82,25 @@ public:
     return m_wsFrameDropped.load(std::memory_order_relaxed);
   }
 
+  /**
+   * @brief Milliseconds elapsed since the last HTTP request was served.
+   *
+   * Every handler resolves its instance through getInstance(), which makes that
+   * the single choke point for recording human activity. The captive-portal
+   * watchdog uses it to tell "someone is onboarding right now" apart from a
+   * phone that merely auto-joined the access point. With no request served yet
+   * this returns the uptime, i.e. maximally idle.
+   */
+  [[nodiscard]] uint32_t requestIdleMs() const;
+
+  /**
+   * @brief True while a credentials or Ethernet save task is still running.
+   *
+   * Those tasks block for several seconds while they test the new credentials
+   * against the network, so nothing may reboot the device underneath them.
+   */
+  [[nodiscard]] bool saveInProgress() const;
+
 private:
   // ------------------------------------------------------------------------
   // Internal Types & Enums
@@ -204,6 +223,12 @@ private:
   // WebSocket infrastructure
   QueueHandle_t m_wsQueue;
   TaskHandle_t m_wsTaskHandle;
+  // Set by end() to ask ws_send_task to shut itself down, and set by the task on
+  // the way out so end() can wait for it. The task must always delete itself:
+  // force-deleting it from another task is unsafe while it is inside the socket
+  // stack, and it races with its own self-deletion (that is what used to panic).
+  std::atomic<bool> m_wsStopping{false};
+  std::atomic<bool> m_wsExited{false};
   std::vector<std::unique_ptr<WsClient>> m_wsClients;
   std::mutex m_wsClientsMutex;
   esp_timer_handle_t m_statusTimer;
@@ -217,6 +242,11 @@ private:
   uint64_t m_lastReportedWsFrameDropped{0};
   std::atomic<bool> m_otaInProgress{false};
   bool m_isInitialized{false};
+
+  // Monotonic ms stamp of the last served request (0 = none yet) and the number
+  // of save tasks currently testing credentials against the network.
+  std::atomic<uint32_t> m_lastRequestMs{0};
+  std::atomic<int> m_saveInFlight{0};
 
   std::mutex m_authDigestMutex;
   std::string m_authDigest;

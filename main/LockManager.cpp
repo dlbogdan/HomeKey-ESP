@@ -186,6 +186,15 @@ int LockManager::getTargetState() const {
 }
 
 /**
+ * @brief Reports whether the momentary-state timer is currently armed.
+ *
+ * @return true while an automatic lock revert is still pending, false otherwise.
+ */
+bool LockManager::isActuating() const {
+    return momentaryStateTimer && esp_timer_is_active(momentaryStateTimer);
+}
+
+/**
  * @brief Change the lock's target state, propagate the change, and trigger any momentary unlock timer.
  *
  * Updates the stored target state, stops any running momentary timer, and publishes the resulting

@@ -797,6 +797,62 @@
 									/>
 								{/if}
 							</div>
+
+							<!-- WiFi Loss Recovery Section -->
+							<div class="space-y-4 border-t border-base-300 pt-4">
+								<div>
+									<h3 class="text-sm font-semibold">WiFi Loss Recovery</h3>
+									<p class="text-xs text-base-content/60">Let the device open its own setup access point when the network stays down, and close it again when nobody is using it.</p>
+								</div>
+
+								<div class="flex items-center justify-between py-2 px-3 bg-base-100 rounded-lg">
+									<div>
+										<p class="text-sm font-medium">Start Portal on WiFi Loss</p>
+										<p class="text-xs text-base-content/60">Broadcast the setup access point after the uplink stays down, so the board stays recoverable without reaching it</p>
+									</div>
+									<input
+										type="checkbox"
+										bind:checked={miscConfig.apOnWifiLossEnabled}
+										class="toggle toggle-primary toggle-sm"
+									/>
+								</div>
+
+								{#if miscConfig.apOnWifiLossEnabled}
+									<div class="grid grid-cols-2 gap-4">
+										<div class="form-control">
+											<!-- svelte-ignore a11y_label_has_associated_control -->
+											<label class="label">
+												<span class="label-text text-xs">Uplink Grace (seconds)</span>
+											</label>
+											<input
+												type="number"
+												min="0"
+												max="3600"
+												bind:value={miscConfig.apOnWifiLossGraceSeconds}
+												class="input input-sm input-bordered w-full"
+											/>
+										</div>
+										<div class="form-control">
+											<!-- svelte-ignore a11y_label_has_associated_control -->
+											<label class="label">
+												<span class="label-text text-xs">Portal Idle Timeout (seconds)</span>
+											</label>
+											<input
+												type="number"
+												min="0"
+												max="3600"
+												bind:value={miscConfig.apPortalTimeoutSeconds}
+												class="input input-sm input-bordered w-full"
+											/>
+										</div>
+									</div>
+									<div class="py-2 px-3 bg-base-100 rounded-lg">
+										<p class="text-xs text-base-content/60">
+											The board reboots and retries the stored credentials while the portal sees no activity. The idle timeout re-arms on every request and doubles while a device is connected to the access point, so 120 seconds leaves four quiet minutes to type a changed passphrase. HomeKit stays offline while the portal is up, so keep this to a few minutes. A board with no stored credentials keeps the portal open instead of rebooting. Set either value to 0 to disable that stage.
+										</p>
+									</div>
+								{/if}
+							</div>
 						</div>
 					{/if}
 				</div>
