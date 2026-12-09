@@ -116,6 +116,19 @@ for arg in "$@"; do
                     printf '%s  %s bytes\n' "$f" "$(wc -c < "$f" | tr -d ' ')"
                 fi
             done
+            if [ -f build/HomeKey-ESP32.bin ]; then
+                # ESP-IDF resolves the version from git at configure time, so an
+                # incremental build keeps reporting the version of whenever the build
+                # directory was first configured. The version string is how a mounted
+                # device is identified, so say when it has gone stale. The app descriptor
+                # sits at 0x20 in the image and its version field 8 bytes into that.
+                IMAGED_VER=$(dd if=build/HomeKey-ESP32.bin bs=1 skip=40 count=31 2>/dev/null | tr -d '\0')
+                HERE_VER=$(git -C "$ROOT" describe --dirty --tags --always 2>/dev/null)
+                if [ -n "$IMAGED_VER" ] && [ -n "$HERE_VER" ] && [ "$IMAGED_VER" != "$HERE_VER" ]; then
+                    echo "Version in the image is '$IMAGED_VER', this checkout is '$HERE_VER'." >&2
+                    echo "Run '$0 reconfigure' to refresh it." >&2
+                fi
+            fi
             break
             ;;
     esac

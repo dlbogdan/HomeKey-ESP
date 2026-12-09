@@ -112,8 +112,28 @@ check_image() { # check_image <path> <limit> <label>
 
 upload() { # upload <path> <route suffix>
     echo "=== uploading $2: $1"
-    curl -sS -m 900 -H 'Expect:' -X POST --data-binary "@$1" "http://$HOST/ota/$2"
-    echo
+    # esp_http_server can still be holding the socket of the WebSocket probe above when
+    # the upload starts, and then the POST gets a response curl cannot parse ("Received
+    # HTTP/0.9 when not allowed"). A failed firmware attempt is safe by construction:
+    # the image sits in the inactive slot and is never selected until esp_ota_end() has
+    # validated it, so the running firmware is untouched. Retrying is what cleared it.
+    attempt=1
+    while [ "$attempt" -le 3 ]; do
+        if curl -sS -m 900 -H 'Expect:' -X POST --data-binary "@$1" "http://$HOST/ota/$2"; then
+            echo
+            return 0
+        fi
+        echo "(attempt $attempt failed)"
+        attempt=$((attempt + 1))
+        if [ "$attempt" -le 3 ]; then
+            sleep 20
+            if [ "$(http_code)" != "200" ]; then
+                echo "Device stopped answering between attempts." >&2
+                return 1
+            fi
+        fi
+    done
+    return 1
 }
 
 echo "=== device: $HOST"
